@@ -19,13 +19,22 @@
  * every switch. {@link onThemeChange} tells the shell whether a switch was
  * transient (preview, terminal appearance) or should also redraw history.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { logger } from "@oh-my-pi/pi-utils";
 import { getCustomThemesDir } from "@oh-my-pi/pi-utils/dirs";
 import { capabilitiesFromEnv, isWsl } from "@oh-my-pi/pi-tui/driver/caps/env";
 import { detectTerminalId } from "@oh-my-pi/pi-tui/driver/caps/identity";
 import type { TerminalCapabilities, TerminalDriver } from "@oh-my-pi/pi-tui/driver/contract";
 import { colorHex, isLightColor, paletteHex } from "@oh-my-pi/pi-tui/theme/color";
-import { builtinThemes, listThemes, loadTheme, loadThemeJson, loadThemeJsonSync } from "@oh-my-pi/pi-tui/theme/loader";
+import {
+	builtinThemes,
+	customThemePath,
+	listThemes,
+	loadTheme,
+	loadThemeJson,
+	loadThemeJsonSync,
+} from "@oh-my-pi/pi-tui/theme/loader";
 import { untrack } from "@oh-my-pi/pi-tui";
 import {
 	currentTheme,
@@ -111,13 +120,32 @@ function environmentCapabilities(): ThemeCapabilities {
 }
 
 /**
+ * Whether `name` may fill the dark or light slot: a built-in or a custom theme
+ * file. An unknown name (a typo in `theme.dark` / `theme.light`) is logged and
+ * refused, so the slot keeps its previous theme instead of silently falling
+ * back to the built-in `dark`.
+ */
+function acceptSlotName(appearance: "dark" | "light", name: string): boolean {
+	if (Object.hasOwn(builtinThemes(), name) || fs.existsSync(customThemePath(name))) return true;
+	logger.warn("Unknown theme name; keeping the previous theme for this slot", {
+		setting: `theme.${appearance}`,
+		name,
+	});
+	return false;
+}
+
+/**
  * Start (or restart) the service: auto mode, the slot the terminal's
  * appearance picks, loaded synchronously so the first paint already has it.
- * An unloadable theme falls back to the built-in `dark`.
+ * Unknown slot names are ignored (see {@link acceptSlotName}); a theme that
+ * exists but cannot load falls back to the built-in `dark`.
  */
 export function initTheme(options: ThemeInitOptions = {}): void {
 	const { watch, capabilities, appearance, ...given } = options;
-	preferences = { ...preferences, ...given };
+	const { dark, light, ...rest } = given;
+	preferences = { ...preferences, ...rest };
+	if (dark === undefined || acceptSlotName("dark", dark)) preferences = { ...preferences, dark };
+	if (light === undefined || acceptSlotName("light", light)) preferences = { ...preferences, light };
 	followed = capabilities ?? environmentCapabilities();
 	if (appearance) followed = { ...followed, dark: appearance === "dark" };
 	controller?.dispose();
@@ -204,8 +232,9 @@ export async function enableAutoTheme(): Promise<void> {
 	await controller!.enableAuto();
 }
 
-/** Theme of the dark or light slot (`theme.dark` / `theme.light`). */
+/** Theme of the dark or light slot (`theme.dark` / `theme.light`); an unknown name keeps the previous one. */
 export async function setThemeSlot(appearance: "dark" | "light", name: string): Promise<void> {
+	if (!acceptSlotName(appearance, name)) return;
 	preferences = { ...preferences, [appearance]: name };
 	await controller?.setSlot(appearance, name);
 }
